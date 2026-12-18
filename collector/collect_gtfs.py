@@ -1,10 +1,5 @@
-"""Rozkład jazdy GTFS (WarsawGTFS), zapis tylko przy zmianie pliku.
+# początkowy kolektor GTFS dla Warszawy, pobiera raz na 6 godzin i zapisuje w katalogu raw/gtfs
 
-Co 6 godzin sprawdza nagłówek ETag; przy zmianie pobiera archiwum (ok. 100 MB)
-i porównuje skrót SHA-256 z ostatnią zapisaną wersją.
-Zapis: DATA_DIR/raw/gtfs/warsaw_RRRRMMDDTHHMMSSZ_<skrót>.zip
-Uruchomienie: python collector/collect_gtfs.py   (--once: jedno sprawdzenie)
-"""
 import hashlib
 import sys
 import time

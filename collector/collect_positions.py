@@ -1,9 +1,5 @@
-"""Pozycje autobusów i tramwajów z API UM Warszawa, co 15 sekund.
+# początkowy kolektor pozycji pojazdów ZTM Warszawa, pobiera co 15 sekund i zapisuje w katalogu raw/ztm_positions
 
-Zapis: DATA_DIR/raw/ztm_positions/date=RRRR-MM-DD/hour=GG.jsonl.gz (czas UTC)
-Błędne odpowiedzi: DATA_DIR/dlq/ztm_positions/date=RRRR-MM-DD.jsonl
-Uruchomienie: python collector/collect_positions.py   (--once: jedno pobranie)
-"""
 import json
 import os
 import sys
@@ -32,7 +28,7 @@ def poll(api_key, out):
         record = {"ingest_ts": iso(ts), "vehicle_type": vehicle_type}
         try:
             status, data = fetch(api_key, type_code)
-        except Exception as e:  # brak sieci, timeout, odpowiedź nie-JSON
+        except Exception as e:  # brak sieci, timeout albo odpowiedź nie-JSON
             print(f"{iso(ts)} {vehicle_type}: błąd {type(e).__name__}: {e}")
             continue
         record.update(http_status=status, response=data)
@@ -53,7 +49,7 @@ def main():
     if not api_key or "<" in api_key:
         sys.exit("Ustaw UM_API_KEY w pliku .env")
     out = data_dir()
-    print(f"Zapis do {out}. Zatrzymanie: Ctrl+C")
+    print(f"Zapis do {out}. Stop - Ctrl+C")
     while True:
         start = time.monotonic()
         poll(api_key, out)

@@ -1,9 +1,4 @@
-"""Pomiary ze stacji synoptycznej IMGW Warszawa.
-
-IMGW odświeża dane co godzinę; skrypt sprawdza co 10 minut i zapisuje tylko nowy pomiar.
-Zapis: DATA_DIR/raw/imgw/date=RRRR-MM-DD.jsonl (data pobrania w UTC)
-Uruchomienie: python collector/collect_weather.py   (--once: jedno pobranie)
-"""
+# początkowy kolektor danych pogodowych IMGW dla Warszawy, pobiera co 10 minut i zapisuje w katalogu raw/imgw
 import json
 import sys
 import time
@@ -24,7 +19,7 @@ def fetch():
 def main():
     load_env()
     out = data_dir()
-    print(f"Zapis do {out}. Zatrzymanie: Ctrl+C")
+    print(f"Zapis do {out}. Stop - Ctrl+C")
     last_obs = None
     while True:
         ts = now_utc()
@@ -36,7 +31,7 @@ def main():
                 append_jsonl(out / "raw/imgw" / f"date={ts:%Y-%m-%d}.jsonl", record)
                 print(f"{iso(ts)} nowy pomiar {obs}: {data['temperatura']} °C")
                 last_obs = obs
-        except Exception as e:  # brak sieci, timeout, nieoczekiwana odpowiedź
+        except Exception as e:  # brak sieci, timeout albo nieoczekiwana odpowiedź
             print(f"{iso(ts)} błąd {type(e).__name__}: {e}")
         if "--once" in sys.argv:
             break
