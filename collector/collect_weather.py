@@ -29,7 +29,7 @@ def main():
             if obs != last_obs:
                 record = {"ingest_ts": iso(ts), "http_status": status, "response": data}
                 append_jsonl(out / "raw/imgw" / f"date={ts:%Y-%m-%d}.jsonl", record)
-                print(f"{iso(ts)} nowy pomiar {obs}: {data['temperatura']} °C")
+                print(f"{iso(ts)} nowy pomiar {obs}: {data['temperatura']} stopni Celsjusza")
                 last_obs = obs
         except Exception as e:  # brak sieci, timeout albo nieoczekiwana odpowiedź
             print(f"{iso(ts)} błąd {type(e).__name__}: {e}")

@@ -1,0 +1,167 @@
+# stos projektu
+#
+# Etap 1 - pozyskanie danych: HDFS, Kafka, NiFi.
+#   docker compose --profile ingest up -d      uruchomienie
+#   docker compose --profile ingest down       zatrzymanie (dane zostają w wolumenach)
+#
+# Interfejsy:
+#   HDFS NameNode  http://localhost:9870
+#   NiFi           https://localhost:8443/nifi  (login i hasło z pliku .env)
+#   Kafka          localhost:9094 z Windows, kafka:9092 z kontenerów
+#
+# Wersje obrazów: VERSIONS.md
+
+name: bigdata
+
+x-hadoop: &hadoop
+  image: apache/hadoop:3.4.3
+  env_file: docker/hadoop/hadoop.env
+  profiles: [ingest, processing, serving]
+
+services:
+
+  # HDFS ============================================================================
+  # jednorazowo - zmiana właściciela katalogów wolumenów HDFS na użytkownika hadoop 
+  hdfs-volumes:
+    <<: *hadoop
+    user: root
+    entrypoint: ["sh", "-c", "chown -R hadoop:users /nn /dn"]
+    volumes:
+      - hdfs_namenode:/nn
+      - hdfs_datanode:/dn
+
+  namenode:
+    <<: *hadoop
+    hostname: namenode
+    command: ["hdfs", "namenode"]
+    environment:
+      ENSURE_NAMENODE_DIR: /data/namenode   # format tylko przy pierwszym starcie
+      HDFS_NAMENODE_OPTS: -Xmx512m
+    ports:
+      - "9870:9870"
+    volumes:
+      - hdfs_namenode:/data
+    depends_on:
+      hdfs-volumes:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://localhost:9870/"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  datanode:
+    <<: *hadoop
+    hostname: datanode
+    command: ["hdfs", "datanode"]
+    environment:
+      HDFS_DATANODE_OPTS: -Xmx512m
+    volumes:
+      - hdfs_datanode:/data
+    depends_on:
+      namenode:
+        condition: service_healthy
+
+  # jednorazowo - katalogi data lake i warehouse w HDFS
+  hdfs-init:
+    <<: *hadoop
+    # bez nadpisywania entrypoint: skrypt startowy obrazu zapisuje konfigurację z hadoop.env
+    command:
+      - sh
+      - -c
+      - >
+        hdfs dfsadmin -safemode wait &&
+        hdfs dfs -mkdir -p /lake/raw/ztm_positions /lake/raw/imgw /lake/raw/gtfs /lake/warehouse &&
+        hdfs dfs -ls -R /lake
+    depends_on:
+      datanode:
+        condition: service_started
+
+  # Kafka ============================================================================
+  kafka:
+    image: apache/kafka:4.3.2
+    hostname: kafka
+    profiles: [ingest]
+    ports:
+      - "9094:9094"
+    environment:
+      CLUSTER_ID: WLuvZ8iTSGq7kDHY7-Oqfg
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # tematy tylko z kafka-init
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 20s
+      retries: 12
+
+  # jednorazowo - tematy z 7-dniową retencją
+  kafka-init:
+    image: apache/kafka:4.3.2
+    profiles: [ingest]
+    entrypoint: ["sh", "-c"]
+    command:
+      - >
+        for t in ztm.positions.raw imgw.weather.raw ingest.dlq; do
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1 --config retention.ms=604800000 || exit 1;
+        done;
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # NiFi ============================================================================
+  nifi:
+    build: docker/nifi
+    image: bigdata/nifi:2.13.0-hdfs
+    hostname: nifi
+    profiles: [ingest]
+    ports:
+      - "8443:8443"
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_USERNAME:?ustaw NIFI_USERNAME w pliku .env}
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:?ustaw NIFI_PASSWORD w pliku .env (min. 12 znaków)}
+      NIFI_WEB_PROXY_HOST: localhost:8443,127.0.0.1:8443
+      NIFI_JVM_HEAP_INIT: 512m
+      NIFI_JVM_HEAP_MAX: 1536m
+    volumes:
+      # konfiguracja klienta HDFS dla PutHDFS: Hadoop Configuration Resources =
+      # /opt/nifi/hadoop-conf/core-site.xml,/opt/nifi/hadoop-conf/hdfs-site.xml
+      - ./docker/nifi/hadoop-conf:/opt/nifi/hadoop-conf:ro
+      - nifi_conf:/opt/nifi/nifi-current/conf
+      - nifi_state:/opt/nifi/nifi-current/state
+      - nifi_database:/opt/nifi/nifi-current/database_repository
+      - nifi_flowfile:/opt/nifi/nifi-current/flowfile_repository
+      - nifi_content:/opt/nifi/nifi-current/content_repository
+      - nifi_provenance:/opt/nifi/nifi-current/provenance_repository
+      - nifi_logs:/opt/nifi/nifi-current/logs
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      hdfs-init:
+        condition: service_completed_successfully
+
+volumes:
+  hdfs_namenode:
+  hdfs_datanode:
+  kafka_data:
+  nifi_conf:
+  nifi_state:
+  nifi_database:
+  nifi_flowfile:
+  nifi_content:
+  nifi_provenance:
+  nifi_logs:
